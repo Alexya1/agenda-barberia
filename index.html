@@ -33,6 +33,11 @@
       padding: 4px 10px; border-radius: 20px; font-weight: 700;
     }
 
+    #status-banner {
+      display: none; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.4);
+      color: var(--blocked); padding: 10px 12px; border-radius: 10px; font-size: 0.85rem; margin-bottom: 14px;
+    }
+
     /* Cliente entrante desde WhatsApp (#agg) */
     #incoming-client {
       background: linear-gradient(135deg, rgba(212,175,55,0.18), rgba(212,175,55,0.05));
@@ -97,6 +102,8 @@
       <span class="badge-info">40 min / cliente</span>
     </header>
 
+    <div id="status-banner"></div>
+
     <!-- DATOS TRAÍDOS DESDE WHATSAPP (#agg) -->
     <div id="incoming-client">
       <div class="title">📲 Cliente listo para agendar (40 min)</div>
@@ -121,7 +128,240 @@
     <div class="slots-list" id="slots-container"></div>
   </div>
 
-  <!-- FIREBASE SDK -->
-  <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getDatabase, ref, on
+  <script>
+    const DURACION_MINUTOS = 40;
+    const FIREBASE_DB_URL = "https://agenda-barberia-1e1e6-default-rtdb.firebaseio.com";
+
+    const HORAS_INICIO = [
+      "08:00", "08:40", "09:20", "10:00", "10:40", "11:20",
+      "12:00", "12:40", "13:20", "14:00", "14:40", "15:20",
+      "16:00", "16:40", "17:20", "18:00", "18:40", "19:20"
+    ];
+
+    let citasActuales = {};
+    let pollTimer = null;
+
+    function mostrarAviso(msg) {
+      const el = document.getElementById("status-banner");
+      el.textContent = msg;
+      el.style.display = "block";
+    }
+
+    function horaAMinutos(hhmm) {
+      const [h, m] = hhmm.split(":").map(Number);
+      return h * 60 + m;
+    }
+
+    function minutosAFormato12h(totalMin) {
+      const h24 = Math.floor(totalMin / 60);
+      const min = totalMin % 60;
+      const periodo = h24 >= 12 ? "PM" : "AM";
+      const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+      return `${String(h12).padStart(2, "0")}:${String(min).padStart(2, "0")} ${periodo}`;
+    }
+
+    function cargarParametrosBot() {
+      const params = new URLSearchParams(window.location.search);
+      const tel = params.get("tel");
+      const nombre = params.get("nombre");
+
+      if (tel || nombre) {
+        document.getElementById("incoming-client").style.display = "block";
+        document.getElementById("client-phone").value = tel || "";
+        document.getElementById("client-name").value = nombre ? decodeURIComponent(nombre) : "";
+      }
+    }
+
+    const hoy = new Date();
+    hoy.setHours(0, 0, 0, 0);
+    let fechaSeleccionada = new Date(hoy);
+
+    function formatearClaveFecha(date) {
+      const y = date.getFullYear();
+      const m = String(date.getMonth() + 1).padStart(2, "0");
+      const d = String(date.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+
+    window.cambiarDia = function(delta) {
+      const nueva = new Date(fechaSeleccionada);
+      nueva.setDate(nueva.getDate() + delta);
+      if (nueva < hoy) return;
+      fechaSeleccionada = nueva;
+      renderFecha();
+    };
+
+    function renderFecha() {
+      const esHoy = fechaSeleccionada.getTime() === hoy.getTime();
+      const manana = new Date(hoy);
+      manana.setDate(hoy.getDate() + 1);
+      const esManana = fechaSeleccionada.getTime() === manana.getTime();
+
+      document.getElementById("prev-day").disabled = esHoy;
+      document.getElementById("prev-day").textContent = esHoy ? "🔒 Solo hoy+" : "◀ Anterior";
+
+      const opciones = { weekday: "long", day: "numeric", month: "long" };
+      const textoFecha = fechaSeleccionada.toLocaleDateString("es-ES", opciones);
+
+      document.getElementById("date-text").textContent = esHoy ? "Hoy" : (esManana ? "Mañana" : textoFecha.split(",")[0]);
+      document.getElementById("date-full").textContent = textoFecha;
+
+      const fechaKey = formatearClaveFecha(fechaSeleccionada);
+      citasActuales = {};
+      renderHoras(fechaKey, citasActuales);
+      iniciarSincronizacion(fechaKey);
+    }
+
+    async function fetchCitasDia(fechaKey) {
+      const resp = await fetch(`${FIREBASE_DB_URL}/citas/${fechaKey}.json`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      citasActuales = data || {};
+      renderHoras(fechaKey, citasActuales);
+    }
+
+    function iniciarSincronizacion(fechaKey) {
+      if (pollTimer) clearInterval(pollTimer);
+      fetchCitasDia(fechaKey).catch(() => {
+        mostrarAviso("No se pudo sincronizar con Firebase. Revisa la URL de la base de datos.");
+      });
+      pollTimer = setInterval(() => {
+        fetchCitasDia(fechaKey).catch(() => {});
+      }, 3000);
+    }
+
+    function buscarChoque40Min(inicioMin, citas) {
+      const finMin = inicioMin + DURACION_MINUTOS;
+      for (const key in citas) {
+        const cita = citas[key];
+        if (!cita) continue;
+        const cInicio = cita.inicioMin;
+        const cFin = cita.finMin ?? (cInicio + DURACION_MINUTOS);
+        if (inicioMin < cFin && finMin > cInicio) {
+          return cita;
+        }
+      }
+      return null;
+    }
+
+    function renderHoras(fechaKey, citas) {
+      const container = document.getElementById("slots-container");
+      container.innerHTML = "";
+
+      HORAS_INICIO.forEach((hhmm) => {
+        const inicioMin = horaAMinutos(hhmm);
+        const finMin = inicioMin + DURACION_MINUTOS;
+        const horaKey = hhmm.replace(":", "_");
+        const etiquetaInicio = minutosAFormato12h(inicioMin);
+        const etiquetaFin = minutosAFormato12h(finMin);
+
+        const citaDirecta = citas[horaKey];
+        const citaChoque = !citaDirecta ? buscarChoque40Min(inicioMin, citas) : null;
+
+        const div = document.createElement("div");
+
+        if (citaDirecta) {
+          div.className = "slot";
+          div.innerHTML = `
+            <div class="slot-time">
+              ${etiquetaInicio}
+              <span class="slot-range">hasta ${etiquetaFin} (40m)</span>
+            </div>
+            <div class="slot-info">
+              <div class="slot-client-name">${citaDirecta.nombre}</div>
+              <div class="slot-client-phone">📱 ${citaDirecta.telefono || "Sin teléfono"}</div>
+            </div>
+            <div class="slot-actions">
+              ${citaDirecta.telefono ? `<a class="btn-wa" href="https://wa.me/${citaDirecta.telefono}" target="_blank">Chat</a>` : ""}
+              <button class="btn-small btn-del" onclick="borrarCita('${fechaKey}', '${horaKey}')">✕</button>
+            </div>
+          `;
+        } else if (citaChoque) {
+          div.className = "slot overlap";
+          div.innerHTML = `
+            <div class="slot-time">
+              ${etiquetaInicio}
+              <span class="slot-range">hasta ${etiquetaFin} (40m)</span>
+            </div>
+            <div class="slot-info">
+              <div class="slot-status-overlap">⏳ Ocupado por ${citaChoque.nombre}</div>
+            </div>
+          `;
+        } else {
+          div.className = "slot free";
+          div.onclick = () => agendarCita(fechaKey, horaKey, inicioMin, finMin, etiquetaInicio, etiquetaFin);
+          div.innerHTML = `
+            <div class="slot-time">
+              ${etiquetaInicio}
+              <span class="slot-range">hasta ${etiquetaFin} (40m)</span>
+            </div>
+            <div class="slot-info">
+              <div class="slot-status-free">● Disponible (40 min)</div>
+            </div>
+            <div class="slot-actions">
+              <button class="btn-small btn-assign">+ Tomar 40m</button>
+            </div>
+          `;
+        }
+
+        container.appendChild(div);
+      });
+    }
+
+    window.agendarCita = async function(fechaKey, horaKey, inicioMin, finMin, etiquetaInicio, etiquetaFin) {
+      let nombre = document.getElementById("client-name").value.trim();
+      let telefono = document.getElementById("client-phone").value.trim().replace(/\D/g, "");
+
+      if (!nombre) {
+        nombre = prompt(`Nombre del cliente para ${etiquetaInicio} - ${etiquetaFin} (40 min):`);
+        if (!nombre) return;
+      }
+      if (!telefono) {
+        telefono = prompt(`Teléfono de ${nombre} (ej: 58412...):`) || "";
+      }
+
+      const payload = {
+        nombre,
+        telefono,
+        duracionMin: DURACION_MINUTOS,
+        inicioMin,
+        finMin,
+        creadoEn: Date.now()
+      };
+
+      try {
+        const resp = await fetch(`${FIREBASE_DB_URL}/citas/${fechaKey}/${horaKey}.json`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        await fetchCitasDia(fechaKey);
+      } catch (e) {
+        mostrarAviso("No se pudo guardar la cita en Firebase.");
+      }
+
+      document.getElementById("incoming-client").style.display = "none";
+      document.getElementById("client-name").value = "";
+      document.getElementById("client-phone").value = "";
+      window.history.replaceState({}, document.title, window.location.pathname);
+    };
+
+    window.borrarCita = async function(fechaKey, horaKey) {
+      if (!confirm("¿Liberar este bloque de 40 minutos?")) return;
+      try {
+        const resp = await fetch(`${FIREBASE_DB_URL}/citas/${fechaKey}/${horaKey}.json`, {
+          method: "DELETE"
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        await fetchCitasDia(fechaKey);
+      } catch (e) {
+        mostrarAviso("No se pudo borrar la cita en Firebase.");
+      }
+    };
+
+    cargarParametrosBot();
+    renderFecha();
+  </script>
+</body>
+</html>
