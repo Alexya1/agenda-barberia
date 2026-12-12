@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Agenda Barbería | 40 min por cita</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --card: #181b22;
+      --card-hover: #20242e;
+      --border: #2a2f3d;
+      --gold: #d4af37;
+      --gold-hover: #e5c158;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --danger: #ef4444;
+      --success: #10b981;
+      --blocked: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; padding-bottom: 40px; }
+
+    .container { max-width: 560px; margin: 0 auto; padding: 16px; }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 12px 0 18px; border-bottom: 1px solid var(--border); margin-bottom: 18px;
+    }
+    header h1 { font-size: 1.2rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    header h1 span { color: var(--gold); }
+    .badge-info {
+      font-size: 0.75rem; background: rgba(212, 175, 55, 0.16); color: var(--gold);
+      padding: 4px 10px; border-radius: 20px; font-weight: 700;
+    }
+
+    /* Cliente entrante desde WhatsApp (#agg) */
+    #incoming-client {
+      background: linear-gradient(135deg, rgba(212,175,55,0.18), rgba(212,175,55,0.05));
+      border: 1px solid var(--gold); border-radius: 14px; padding: 14px; margin-bottom: 18px;
+      display: none;
+    }
+    #incoming-client .title { font-size: 0.8rem; color: var(--gold); font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; }
+    .client-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    input {
+      width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: #101217; color: var(--text); font-size: 0.92rem; outline: none;
+    }
+    input:focus { border-color: var(--gold); }
+    .hint { font-size: 0.8rem; color: var(--muted); margin-top: 8px; }
+
+    /* Navegador de Fechas (Solo Hoy en adelante) */
+    .date-nav {
+      display: flex; align-items: center; justify-content: space-between;
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 10px 12px; margin-bottom: 18px;
+    }
+    button {
+      border: none; font-weight: 700; cursor: pointer; transition: 0.15s;
+    }
+    .nav-btn {
+      padding: 8px 14px; background: #232733; color: var(--text);
+      border-radius: 10px; font-size: 0.9rem;
+    }
+    .nav-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+    .date-display { text-align: center; }
+    .date-display .day-label { font-weight: 700; font-size: 1.05rem; text-transform: capitalize; }
+    .date-display .sub-label { font-size: 0.8rem; color: var(--gold); }
+
+    /* Lista de Horas */
+    .slots-list { display: flex; flex-direction: column; gap: 10px; }
+    .slot {
+      display: flex; align-items: center; justify-content: space-between;
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px 16px; transition: 0.15s;
+    }
+    .slot.free:hover { border-color: var(--gold); background: var(--card-hover); cursor: pointer; }
+    .slot.overlap { opacity: 0.55; border-style: dashed; }
+    .slot-time { font-weight: 700; font-size: 0.96rem; min-width: 125px; color: var(--text); }
+    .slot-range { display: block; font-size: 0.76rem; color: var(--muted); font-weight: 500; margin-top: 2px; }
+    .slot-info { flex: 1; padding: 0 10px; }
+    .slot-status-free { color: var(--success); font-size: 0.85rem; font-weight: 600; }
+    .slot-status-overlap { color: var(--blocked); font-size: 0.8rem; font-weight: 600; }
+    .slot-client-name { font-weight: 700; font-size: 0.98rem; color: #fff; }
+    .slot-client-phone { font-size: 0.82rem; color: var(--muted); }
+    .slot-actions { display: flex; gap: 8px; }
+    .btn-small { padding: 7px 12px; font-size: 0.82rem; border-radius: 8px; }
+    .btn-assign { background: var(--gold); color: #111; }
+    .btn-del { background: rgba(239, 68, 68, 0.15); color: var(--danger); border: 1px solid rgba(239,68,68,0.3); }
+    .btn-wa { background: rgba(16, 185, 129, 0.15); color: var(--success); border: 1px solid rgba(16,185,129,0.3); text-decoration: none; display: inline-flex; align-items: center; padding: 7px 10px; border-radius: 8px; font-size: 0.82rem; font-weight: 700; }
+  </style>
+</head>
+<body>
+
+  <div class="container" id="app">
+    <header>
+      <h1>✂️ <span>Agenda</span> Barbería</h1>
+      <span class="badge-info">40 min / cliente</span>
+    </header>
+
+    <!-- DATOS TRAÍDOS DESDE WHATSAPP (#agg) -->
+    <div id="incoming-client">
+      <div class="title">📲 Cliente listo para agendar (40 min)</div>
+      <div class="client-inputs">
+        <input type="text" id="client-name" placeholder="Nombre del cliente" />
+        <input type="tel" id="client-phone" placeholder="Teléfono" />
+      </div>
+      <div class="hint">👇 Toca una hora disponible abajo para apartar 40 minutos.</div>
+    </div>
+
+    <!-- NAVEGADOR DE FECHAS (SOLO HOY EN ADELANTE) -->
+    <div class="date-nav">
+      <button class="nav-btn" id="prev-day" onclick="cambiarDia(-1)">◀ Anterior</button>
+      <div class="date-display">
+        <div class="day-label" id="date-text">Hoy</div>
+        <div class="sub-label" id="date-full"></div>
+      </div>
+      <button class="nav-btn" id="next-day" onclick="cambiarDia(1)">Siguiente ▶</button>
+    </div>
+
+    <!-- LISTA POR HORAS -->
+    <div class="slots-list" id="slots-container"></div>
+  </div>
+
+  <!-- FIREBASE SDK -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getDatabase, ref, on
